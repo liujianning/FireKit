@@ -1,6 +1,6 @@
 Pod::Spec.new do |s|
   s.name             = 'FireKit'
-  s.version          = '1.0.0'
+  s.version          = '1.0.1'
   s.summary          = 'Discover a screen and launch a companion package.'
   s.description      = 'Discovers a screen on the local network, checks whether a companion package is present, and posts a launch link when it is.'
   s.homepage         = 'https://github.com/liujianning/FireKit'
