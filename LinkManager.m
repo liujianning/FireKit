@@ -1242,23 +1242,82 @@ static NSTimeInterval const kStaleTimeout = 1800.0;
             [self finishLaunch:LinkResultNotInstalled message:nil token:token completion:done];
             return;
         }
-        [[service getInstalledPackageVersion:appId] continueWithBlock:^id(BFTask *task) {
-            if (token != self.launchToken) {
-                return nil;
-            }
-            if (task.faulted || task.error) {
-                [self finishLaunch:LinkResultNotInstalled message:nil token:token completion:done];
-                return nil;
-            }
-            NSString *version = [task.result isKindOfClass:[NSString class]] ? task.result : @"";
-            if (version.length == 0 || [version isEqualToString:RIS_PACKAGE_NOT_INSTALLED]) {
-                [self openStoreForService:service storeId:storeId token:token completion:done];
-                return nil;
-            }
-            [self launchInstalledDevice:device appId:appId deepLink:deepLink token:token attempt:0 completion:done];
-            return nil;
-        }];
+        [self launchAfterPackageCheck:service device:device package:appId store:storeId link:deepLink token:token refresh:YES done:done];
     }];
+}
+
+// 查到已安装就发深链。电视端卸装再装后，旧安装服务会失败或仍报未安装，丢掉它再查一次
+- (void)launchAfterPackageCheck:(id<RemoteInstallService>)service
+                         device:(LinkDevice *)device
+                        package:(NSString *)appId
+                          store:(NSString *)storeId
+                           link:(NSString *)deepLink
+                          token:(NSInteger)token
+                        refresh:(BOOL)refresh
+                           done:(void (^)(LinkResult, NSString * _Nullable))done {
+    [[service getInstalledPackageVersion:appId] continueWithBlock:^id(BFTask *task) {
+        if (token != self.launchToken) {
+            return nil;
+        }
+        BOOL var_faulted = task.faulted || task.error != nil;
+        NSString *version = [task.result isKindOfClass:[NSString class]] ? task.result : @"";
+        BOOL var_missing = version.length == 0 || [version isEqualToString:RIS_PACKAGE_NOT_INSTALLED];
+        if (refresh && (var_faulted || var_missing)) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (token != self.launchToken) {
+                    return;
+                }
+                [self dropInstallService:service];
+                [self refreshInstallDiscovery];
+                [self findInstallServiceForDevice:device attempt:0 token:token completion:^(id<RemoteInstallService> var_fresh) {
+                    if (token != self.launchToken) {
+                        return;
+                    }
+                    if (!var_fresh) {
+                        [self finishLaunch:LinkResultNotInstalled message:nil token:token completion:done];
+                        return;
+                    }
+                    [self launchAfterPackageCheck:var_fresh device:device package:appId store:storeId link:deepLink token:token refresh:NO done:done];
+                }];
+            });
+            return nil;
+        }
+        if (var_faulted) {
+            [self finishLaunch:LinkResultNotInstalled message:nil token:token completion:done];
+            return nil;
+        }
+        if (var_missing) {
+            [self openStoreForService:service storeId:storeId token:token completion:done];
+            return nil;
+        }
+        [self launchInstalledDevice:device appId:appId deepLink:deepLink token:token attempt:0 completion:done];
+        return nil;
+    }];
+}
+
+// 丢掉已经失效的安装服务，避免下次还拿到同一个对象
+- (void)dropInstallService:(id<RemoteInstallService>)service {
+    if (!service) {
+        return;
+    }
+    @synchronized (self.installServices) {
+        NSArray<NSString *> *var_keys = self.installServices.allKeys;
+        for (NSString *var_key in var_keys) {
+            if (self.installServices[var_key] == service) {
+                [self.installServices removeObjectForKey:var_key];
+            }
+        }
+    }
+}
+
+// 关掉再恢复安装发现，让电视重新报一次当前服务
+- (void)refreshInstallDiscovery {
+    if (self.installController && self.installReady) {
+        [self.installController close];
+        [self.installController resume];
+        return;
+    }
+    [self startInstallDiscovery];
 }
 
 - (void)findInstallServiceForDevice:(LinkDevice *)device
